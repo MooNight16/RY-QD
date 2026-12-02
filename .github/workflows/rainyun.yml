@@ -16,7 +16,7 @@ concurrency:
 jobs:
   sign-in:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 900
 
     steps:
       - name: 拉取代码
