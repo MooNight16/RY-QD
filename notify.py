@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""
+推送模块：send(title, content)
+支持 PushPlus、Server酱、Bark、钉钉机器人、飞书机器人、Telegram、SMTP 邮件。
+只读环境变量，未配置的渠道自动跳过；任何渠道失败都不影响主流程。
+"""
+import base64
+import hashlib
+import hmac
+import os
+import smtplib
+import time
+import urllib.parse
+from email.header import Header
+from email.mime.text import MIMEText
+
+import requests
+
+TIMEOUT = 10
+
+
+def _env(key, default=""):
+    return str(os.environ.get(key, default) or "").strip()
+
+
+def _post_json(url, payload, label):
+    try:
+        r = requests.post(url, json=payload, timeout=TIMEOUT)
+        ok = r.status_code == 200
+        print(f"[notify] {label}: {'成功' if ok else '失败 ' + str(r.status_code)}", flush=True)
+        return ok
+    except Exception as e:
+        print(f"[notify] {label} 异常: {e}", flush=True)
+        return False
+
+
+def push_plus(title, content):
+    token = _env("PUSH_PLUS_TOKEN")
+    if not token:
+        return
+    data = {"token": token, "title": title, "content": content, "template": "markdown"}
+    topic = _env("PUSH_PLUS_USER")
+    if topic:
+        data["topic"] = topic
+    _post_json("https://www.pushplus.plus/send", data, "PushPlus")
+
+
+def server_chan(title, content):
+    key = _env("PUSH_KEY")
+    if not key:
+        return
+    _post_json(f"https://sctapi.ftqq.com/{key}.send",
+               {"title": title, "desp": content}, "Server酱")
+
+
+def bark(title, content):
+    target = _env("BARK_PUSH")
+    if not target:
+        return
+    if target.startswith("http"):
+        url = target.rstrip("/")
+    else:
+        url = f"https://api.day.app/{target}"
+    q = urllib.parse.urlencode({"title": title, "body": content})
+    try:
+        r = requests.get(f"{url}/?{q}", timeout=TIMEOUT)
+        print(f"[notify] Bark: {'成功' if r.status_code == 200 else '失败 ' + str(r.status_code)}", flush=True)
+    except Exception as e:
+        print(f"[notify] Bark 异常: {e}", flush=True)
+
+
+def dingtalk(title, content):
+    token = _env("DD_BOT_TOKEN")
+    if not token:
+        return
+    if token.startswith("http"):
+        url = token
+    else:
+        url = f"https://oapi.dingtalk.com/robot/send?access_token={token}"
+    secret = _env("DD_BOT_SECRET")
+    if secret:
+        ts = str(round(time.time() * 1000))
+        sign = base64.b64encode(hmac.new(secret.encode(), f"{ts}\n{secret}".encode(),
+                                         hashlib.sha256).digest())
+        sign = urllib.parse.quote_plus(sign)
+        url = f"{url}&timestamp={ts}&sign={sign}"
+    _post_json(url, {"msgtype": "text", "text": {"content": f"{title}\n{content}"}}, "钉钉")
+
+
+def feishu(title, content):
+    key = _env("FSKEY")
+    if not key:
+        return
+    url = key if key.startswith("http") else f"https://open.feishu.cn/open-apis/bot/v2/hook/{key}"
+    _post_json(url, {"msg_type": "text", "content": {"text": f"{title}\n{content}"}}, "飞书")
+
+
+def telegram(title, content):
+    token = _env("TG_BOT_TOKEN")
+    user_id = _env("TG_USER_ID")
+    if not (token and user_id):
+        return
+    for chat in [x.strip() for x in user_id.split(",") if x.strip()]:
+        _post_json(f"https://api.telegram.org/bot{token}/sendMessage",
+                   {"chat_id": chat, "text": f"{title}\n{content}"}, "Telegram")
+
+
+def smtp_mail(title, content):
+    server = _env("SMTP_SERVER")
+    mail = _env("SMTP_EMAIL")
+    pwd = _env("SMTP_PASSWORD")
+    if not (server and mail and pwd):
+        return
+    ssl_on = _env("SMTP_SSL", "true").lower() in ("1", "true", "yes", "on")
+    port = 465 if ssl_on else 587
+    sender_name = _env("SMTP_NAME", "雨云签到")
+    msg = MIMEText(content, "plain", "utf-8")
+    msg["Subject"] = Header(title, "utf-8")
+    msg["From"] = f"{sender_name} <{mail}>"
+    msg["To"] = mail
+    try:
+        if ssl_on:
+            s = smtplib.SMTP_SSL(server, port, timeout=20)
+        else:
+            s = smtplib.SMTP(server, port, timeout=20)
+            s.starttls()
+        s.login(mail, pwd)
+        s.sendmail(mail, [mail], msg.as_string())
+        s.quit()
+        print("[notify] SMTP: 成功", flush=True)
+    except Exception as e:
+        print(f"[notify] SMTP 异常: {e}", flush=True)
+
+
+def send(title, content):
+    title = str(title)
+    content = str(content)
+    for fn in (push_plus, server_chan, bark, dingtalk, feishu, telegram, smtp_mail):
+        try:
+            fn(title, content)
+        except Exception as e:
+            print(f"[notify] {fn.__name__} 异常: {e}", flush=True)
+
+
+if __name__ == "__main__":
+    send("测试标题", "测试内容")
