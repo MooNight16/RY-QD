@@ -2,8 +2,8 @@ name: Rainyun 自动签到
 
 on:
   schedule:
-    # 北京时间 12:00 = UTC 04:00（Actions 的 cron 一律按 UTC 算）
-    - cron: '0 4 * * *'
+    # 北京时间 08:00 = UTC 00:00（Actions 的 cron 一律按 UTC 算）
+    - cron: '0 0 * * *'
   workflow_dispatch:      # 允许手动触发
 
 permissions:
