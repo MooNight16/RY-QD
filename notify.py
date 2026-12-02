@@ -34,11 +34,20 @@ def _post_json(url, payload, label):
         return False
 
 
-def push_plus(title, content):
+def _to_html(text):
+    """纯文本转简单 HTML，保留换行（避免 markdown 模板把单换行吞掉）。"""
+    from html import escape
+    return ('<pre style="white-space:pre-wrap;font-family:inherit;'
+            'font-size:13px;line-height:1.8;margin:0;">' + escape(text) + "</pre>")
+
+
+def push_plus(title, content, html=None):
     token = _env("PUSH_PLUS_TOKEN")
     if not token:
         return
-    data = {"token": token, "title": title, "content": content, "template": "markdown"}
+    # 传 html 时用 html 模板渲染卡片；否则把纯文本转成保留换行的 HTML
+    data = {"token": token, "title": title,
+            "content": html or _to_html(content), "template": "html"}
     topic = _env("PUSH_PLUS_USER")
     if topic:
         data["topic"] = topic
@@ -132,12 +141,16 @@ def smtp_mail(title, content):
         print(f"[notify] SMTP 异常: {e}", flush=True)
 
 
-def send(title, content):
+def send(title, content, html=None):
+    """html 可选：目前只有 PushPlus 支持卡片渲染，其它渠道用纯文本。"""
     title = str(title)
     content = str(content)
     for fn in (push_plus, server_chan, bark, dingtalk, feishu, telegram, smtp_mail):
         try:
-            fn(title, content)
+            if fn is push_plus:
+                fn(title, content, html)
+            else:
+                fn(title, content)
         except Exception as e:
             print(f"[notify] {fn.__name__} 异常: {e}", flush=True)
 

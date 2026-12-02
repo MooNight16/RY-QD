@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 import traceback
+from html import escape as _esc
 
 try:
     from DrissionPage import ChromiumPage, ChromiumOptions
@@ -413,12 +414,6 @@ def parse_accounts():
     return []
 
 
-def mask(user):
-    if len(user) <= 3:
-        return user
-    return user[:2] + "*" * (len(user) - 3) + user[-1]
-
-
 # ----------------------------------------------------------------------------
 # 主流程
 # ----------------------------------------------------------------------------
@@ -442,8 +437,8 @@ def main():
     results = []
     try:
         for idx, (user, pwd) in enumerate(accounts, 1):
-            log(f"—— [{idx}/{len(accounts)}] {mask(user)} ——")
-            item = {"user": mask(user), "ok": False, "msg": ""}
+            log(f"—— [{idx}/{len(accounts)}] {user} ——")
+            item = {"user": user, "ok": False, "msg": ""}
             try:
                 # 登录：失败自动重试一次（验证偶发失败、网络抖动都靠这个兜底）
                 ok, msg = browser.login(user, pwd)
@@ -502,6 +497,71 @@ def main():
     return 0 if fail_count == 0 else 1
 
 
+def build_push_html(results, ok_count, fail_count):
+    """PushPlus 卡片版内容。全部用行内样式，微信/QQ 内置浏览器都能正常渲染。"""
+    t = time.strftime("%Y-%m-%d %H:%M:%S")
+    reward = "500 积分" if CHECKIN_REWARD == "point" else "1 张抽奖券"
+    headline = "全部签到成功" if fail_count == 0 else f"有 {fail_count} 个账号失败"
+
+    parts = [
+        '<div style="max-width:520px;width:100%;box-sizing:border-box;margin:0 auto;'
+        'padding:16px 13px 18px;background:#f4f6fb;border-radius:12px;'
+        'font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Microsoft YaHei\',sans-serif;">',
+
+        # 顶部渐变条
+        '<div style="border-radius:14px;padding:17px 18px;color:#fff;'
+        'background:linear-gradient(135deg,#4263eb 0%,#7048e8 100%);">'
+        '<div style="font-size:11px;letter-spacing:2px;opacity:.78;">RAINYUN · 每日签到</div>'
+        '<div style="font-size:21px;font-weight:700;margin-top:8px;letter-spacing:1px;">'
+        + headline +
+        '</div>'
+        '<div style="font-size:12px;margin-top:8px;opacity:.85;">' + t + '</div>'
+        '</div>',
+
+        # 三格统计（flex 自适应，窄屏也不会被切掉）
+        '<div style="display:flex;margin-top:11px;">'
+        '<div style="flex:1;min-width:0;background:#ffffff;border-radius:12px;'
+        'padding:12px 4px;text-align:center;margin-right:6px;">'
+        '<div style="font-size:11px;color:#98a2b3;">成功</div>'
+        '<div style="font-size:22px;font-weight:700;color:#12b76a;line-height:1.35;">'
+        + str(ok_count) + '</div></div>'
+        '<div style="flex:1;min-width:0;background:#ffffff;border-radius:12px;'
+        'padding:12px 4px;text-align:center;margin-right:6px;">'
+        '<div style="font-size:11px;color:#98a2b3;">失败</div>'
+        '<div style="font-size:22px;font-weight:700;color:#f04438;line-height:1.35;">'
+        + str(fail_count) + '</div></div>'
+        '<div style="flex:1;min-width:0;background:#ffffff;border-radius:12px;'
+        'padding:12px 4px;text-align:center;">'
+        '<div style="font-size:11px;color:#98a2b3;">本次奖励</div>'
+        '<div style="font-size:14px;font-weight:700;color:#364fc7;line-height:1.9;'
+        'white-space:nowrap;">' + reward + '</div></div>'
+        '</div>',
+
+        # 分隔标签
+        '<div style="font-size:12px;color:#98a2b3;margin:15px 0 0 2px;">签到明细</div>',
+    ]
+
+    for r in results:
+        ok = r["ok"]
+        color = "#12b76a" if ok else "#f04438"
+        mark = "#e7f8ef" if ok else "#fff5f5"
+        parts.append(
+            '<div style="background:' + mark + ';border-left:3px solid ' + color + ';'
+            'border-radius:10px;padding:11px 13px;margin-top:8px;">'
+            '<div style="font-size:14px;font-weight:600;color:#1f2937;">'
+            + ("✅ " if ok else "❌ ") + _esc(str(r["user"])) + '</div>'
+            '<div style="font-size:12px;color:#667085;line-height:1.7;margin-top:3px;">'
+            + _esc(str(r["msg"])) + '</div></div>'
+        )
+
+    parts.append(
+        '<div style="text-align:center;font-size:11px;color:#b0b8c4;'
+        'margin-top:14px;padding-top:10px;border-top:1px solid #e6e9f0;">'
+        '由 GitHub Actions 自动执行</div></div>'
+    )
+    return "".join(parts)
+
+
 def maybe_notify(results, ok_count, fail_count):
     """有配置推送渠道时，把结果推一份（PushPlus / Server酱 / Bark / 钉钉 / 飞书 / TG / SMTP）。"""
     if push_send is None:
@@ -512,7 +572,11 @@ def maybe_notify(results, ok_count, fail_count):
              f"奖励：{'积分(500)' if CHECKIN_REWARD == 'point' else '抽奖券'}"]
     for r in results:
         lines.append(f"{'✅' if r['ok'] else '❌'} {r['user']}：{r['msg']}")
+    html = build_push_html(results, ok_count, fail_count)
     try:
+        push_send(title, "\n".join(lines), html)
+    except TypeError:
+        # 兼容旧版 notify.py（只接受两个参数）
         push_send(title, "\n".join(lines))
     except Exception as e:
         log(f"推送异常：{e}", "WARN")
