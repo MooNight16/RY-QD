@@ -2,7 +2,8 @@ name: Rainyun 自动签到
 
 on:
   schedule:
-    # 北京时间 08:00 = UTC 00:00（Actions 的 cron 一律按 UTC 算）
+    # 北京时间 09:13 = UTC 01:13（Actions 的 cron 一律按 UTC 算）
+    # 分钟设为 13，避开整点高峰：GitHub 在整点可能延迟甚至丢弃定时运行
     - cron: '13 1 * * *'
   workflow_dispatch:      # 允许手动触发
 
@@ -51,6 +52,11 @@ jobs:
 
       - name: 确保 temp 目录存在
         run: mkdir -p temp
+
+      - name: 输出触发信息
+        run: |
+          echo "event_name=${{ github.event_name }}"
+          echo "schedule=${{ github.event.schedule }}"
 
       - name: 执行签到脚本
         env:
