@@ -23,9 +23,30 @@ def _env(key, default=""):
     return str(os.environ.get(key, default) or "").strip()
 
 
-def _post_json(url, payload, label):
+def _post_json(url, payload, label, check_code=False):
+    """POST JSON。
+
+    check_code=True 时按 PushPlus 的约定解析 JSON 返回体：
+    HTTP 200 只代表请求被接收，必须 code == 200 才是真正受理成功；
+    把 msg / data（流水号）一起打出来，方便排查 token、限流、实名等问题。
+    """
     try:
         r = requests.post(url, json=payload, timeout=TIMEOUT)
+        if check_code:
+            try:
+                body = r.json()
+            except Exception:
+                body = None
+            if isinstance(body, dict):
+                code = body.get("code")
+                msg = body.get("msg", "")
+                data = body.get("data", "")
+                ok = r.status_code == 200 and code == 200
+                print(f"[notify] {label}: {'成功' if ok else '失败'} "
+                      f"code={code} msg={msg} data={data}", flush=True)
+                return ok
+            print(f"[notify] {label} 异常: HTTP {r.status_code}, 响应 {r.text[:200]}", flush=True)
+            return False
         ok = r.status_code == 200
         print(f"[notify] {label}: {'成功' if ok else '失败 ' + str(r.status_code)}", flush=True)
         return ok
@@ -51,7 +72,7 @@ def push_plus(title, content, html=None):
     topic = _env("PUSH_PLUS_USER")
     if topic:
         data["topic"] = topic
-    _post_json("https://www.pushplus.plus/send", data, "PushPlus")
+    return _post_json("https://www.pushplus.plus/send", data, "PushPlus", check_code=True)
 
 
 def server_chan(title, content):
