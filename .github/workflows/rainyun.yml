@@ -2,9 +2,9 @@ name: Rainyun 自动签到
 
 on:
   schedule:
-    # 北京时间 12:31 = UTC 04:31（Actions 的 cron 一律按 UTC 算）
-    # 分钟设为 31，避开整点高峰：GitHub 在整点可能延迟甚至丢弃定时运行
-    - cron: '31 4 * * *'
+    # 北京时间 08:13 = UTC 00:13（Actions 的 cron 一律按 UTC 算）
+    # 分钟设为 13，避开整点高峰：GitHub 在整点可能延迟甚至丢弃定时运行
+    - cron: '13 0 * * *'
   workflow_dispatch:      # 允许手动触发
 
 permissions:
