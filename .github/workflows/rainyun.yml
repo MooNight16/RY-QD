@@ -40,7 +40,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb
-          Xvfb --help >/dev/null && echo "Xvfb ready"
+          command -v xvfb-run && echo "Xvfb ready"
 
       # runner 自带 Google Chrome 就直接用；没有才去官方源装（避免 apt 装到 snap 壳）
       - name: 准备 Chrome 与中文字体
