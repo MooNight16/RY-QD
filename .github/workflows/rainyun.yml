@@ -35,6 +35,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # Cap 验证码检测无头环境，必须用 Xvfb 提供虚拟显示、以有头模式运行
+      - name: 安装 Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb
+          Xvfb --help >/dev/null && echo "Xvfb ready"
+
       # runner 自带 Google Chrome 就直接用；没有才去官方源装（避免 apt 装到 snap 壳）
       - name: 准备 Chrome 与中文字体
         run: |
@@ -95,14 +102,14 @@ jobs:
           PUSH_KEY: ${{ secrets.PUSH_KEY }}                  # 兼容旧版/Turbo 版
 
           # —— 运行参数 ——
-          HEADLESS: 'true'          # CI 里没有显示器，必须无头
+          HEADLESS: '0'             # Cap 检测无头；配合 xvfb-run 以有头模式运行
           DEBUG: 'false'            # 改 true 输出更多排错信息
           CHROME_PATH: /usr/bin/google-chrome
           CHECKIN_REWARD: ${{ vars.CHECKIN_REWARD || 'point' }}
           ACCOUNT_DELAY: ${{ vars.ACCOUNT_DELAY || '10' }}
         run: |
           set -o pipefail
-          python rainyun.py 2>&1 | tee run.log
+          xvfb-run -a -s "-screen 0 1280x900x24" python rainyun.py 2>&1 | tee run.log
 
       - name: 保存运行日志
         if: always()
