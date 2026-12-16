@@ -5,12 +5,14 @@
 """
 雨云（Rainyun）每日签到 / 积分管理脚本（新版）
 
-2026-12 改版说明：
-  雨云把腾讯点选验证码换成了 Cap（cap.rainyun.cn），一次验证由 4 道 hashwx
-  计算题 + 1 道 instrumentation（浏览器行为采集）组成，且签名与真实浏览器环境
-  绑定。纯 requests / 打码接口已经无法通过，因此本脚本改为用 DrissionPage 驱动
-  **headless Chromium** 在真实页面里完成登录与签到，行为与真人浏览器一致。
-  实测：headless + 正常 UA + window-size 可以通过校验并拿到 cap_token。
+2026-12 改版说明（第二版）：
+  雨云 11-27 把腾讯点选验证码换成 Cap（cap.rainyun.cn，PoW 工作量证明），
+  12-01 又从「隐形自动验证」改成「点击触发」：必须点一下 <cap-widget> 的
+  验证按钮才开始计算，约 13~14 秒。Cap 会检测浏览器环境：无头模式和
+  stealth/指纹注入都会被识别，反而过不了；干净的有头浏览器实测可通过。
+  因此本脚本改为 DrissionPage 驱动 **Xvfb 有头 Chromium**，
+  使用浏览器原生 UA，不做任何伪装；签到/登录后主动点击 Cap 按钮并等待。
+  Linux 无显示器时用 xvfb-run 启动（见 yml）。
 
 依赖：
   pip install DrissionPage
@@ -20,7 +22,7 @@
   RAINYUN=账号1#密码1@账号2#密码2      多账号用 @ 分隔，账号密码用 # 分隔
   RAINYUN_USER / RAINYUN_PASS         单账号方式
   CHECKIN_REWARD=point|ticket         签到领「积分(point, 500分)」或「抽奖券(ticket)」，默认 point
-  HEADLESS=1                          1=headless 静默（默认），0=显示浏览器窗口调试
+  HEADLESS=0                          0=有头（默认，Cap 要求），1=无头（仅本地调试用）
   CHROME_PATH=/usr/bin/chromium       浏览器路径，留空自动查找
   ACCOUNT_DELAY=10                    账号之间的等待秒数（默认 10 秒，带随机抖动）
   WITHDRAW_ENABLE=0                   是否顺带提现，默认关闭
@@ -87,7 +89,7 @@ elif CHECKIN_REWARD in ("积分", "score", "points"):
 if CHECKIN_REWARD not in ("point", "ticket"):
     CHECKIN_REWARD = "point"
 
-HEADLESS = env_bool("HEADLESS", True)
+HEADLESS = env_bool("HEADLESS", False)   # Cap 检测无头，默认必须有头（Xvfb）
 DEBUG = env_bool("DEBUG", False)
 CHROME_PATH = (os.environ.get("CHROME_PATH", "") or "").strip()
 ACCOUNT_DELAY = env_int("ACCOUNT_DELAY", 10)
@@ -140,8 +142,9 @@ class RainyunBrowser:
         co.set_argument("--disable-dev-shm-usage")  # CI 内存小、/dev/shm 有限
         co.set_argument("--disable-gpu")
         co.set_argument("--disable-software-rasterizer")
-        co.set_argument("--disable-blink-features=AutomationControlled")
-        co.set_user_agent(UA)                       # 关键：避免 HeadlessChrome UA
+        # Cap 会检测自动化环境，刻意保持浏览器原生特征：
+        # 不注入 stealth / 指纹脚本，不改 User-Agent，也不加 AutomationControlled 伪装。
+        # 实测干净的有头浏览器（Xvfb）才能通过 Cap 校验。
         # 用临时目录当浏览器配置目录，避免无写权限
         user_dir = os.environ.get("BROWSER_DATA_DIR", "").strip()
         if not user_dir:
@@ -206,23 +209,36 @@ class RainyunBrowser:
 
     def _click_widget(self, retries=3):
         """
-        点击 Cap 验证控件的勾选框。
-        注意：DrissionPage 的 mouse 坐标用的是「页面坐标」，需要加上 scrollY，
-        否则会点到控件上方（这是之前点不动的原因）。
+        点击 Cap 验证控件，并等待 PoW 计算完成。
+        2026-12-01 起雨云改成点击触发模式：控件按钮加载完成前带 disabled，
+        必须等它可点再点；点完浏览器本地 WASM 计算约 13~14 秒才出 token。
+        坐标用「页面坐标」，需要加 scrollY，否则会点到控件上方。
         """
         for attempt in range(retries):
-            t = self.js("""
-                const w = document.querySelector('cap-widget');
-                const sr = w && w.shadowRoot;
-                if (!sr) return null;
-                const cb = sr.querySelector('.captcha-trigger') || sr.querySelector('.checkbox');
-                if (!cb) return null;
-                const r = cb.getBoundingClientRect();
-                return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), scrollY];
-            """)
-            if not t:
+            t = None
+            # 等按钮就绪（disabled 消失）再点，最多 10 秒
+            for _ in range(20):
+                t = self.js("""
+                    const w = document.querySelector('cap-widget');
+                    const sr = w && w.shadowRoot;
+                    if (!sr) return null;
+                    const cb = sr.querySelector('.captcha-trigger')
+                            || sr.querySelector('.checkbox')
+                            || sr.querySelector('button');
+                    if (!cb || cb.disabled) return null;
+                    const r = cb.getBoundingClientRect();
+                    if (!r.width || !r.height) return null;
+                    return [Math.round(r.x + r.width / 2),
+                            Math.round(r.y + r.height / 2), scrollY];
+                """)
+                if t:
+                    break
                 time.sleep(0.5)
-                continue
+            if not t:
+                if DEBUG:
+                    log("Cap 按钮未就绪（可能仍是隐形模式或组件未加载）", "WARN")
+                return True                          # 没按钮时按老流程继续，不误判失败
+
             x, y, sy = t
             try:
                 self.page.actions.move_to((x, y + sy)).click()
@@ -230,20 +246,25 @@ class RainyunBrowser:
                 log(f"点击验证控件异常：{e}", "WARN")
                 time.sleep(0.5)
                 continue
-            # 等验证结果
-            for _ in range(24):
-                time.sleep(0.7)
+
+            # 点击后等 PoW：至少 14 秒，最多 22 秒。以控件状态 / 是否消失为准。
+            for _ in range(30):
+                time.sleep(0.8)
                 if not self._widget_exists():
-                    return True                      # 控件关闭 = 已出结果
-                state = self.js("""
-                    const w=document.querySelector('cap-widget');
-                    return w ? (w.getAttribute('data-state')||'') : 'gone';
-                """)
-                if state in ("error", "blocked"):
+                    return True                      # 控件关闭 = 验证已出结果
+                state = (self.js("""
+                    const w = document.querySelector('cap-widget');
+                    return w ? (w.getAttribute('data-state') || '') : 'gone';
+                """) or "").lower()
+                if state in ("success", "passed", "solved", "verified", "done"):
+                    return True
+                if state in ("error", "blocked", "failed"):
                     log(f"验证控件返回 {state}，重试", "WARN")
                     break
             if not self._widget_exists():
                 return True
+            if DEBUG:
+                log("Cap 按钮点了但控件仍在，尝试再来一次", "WARN")
         return not self._widget_exists()
 
     def _solve_captcha_if_any(self, wait_seconds=12, label="验证"):
@@ -497,11 +518,21 @@ def main():
     return 0 if fail_count == 0 else 1
 
 
+PUSH_MAX_DETAILS = 20          # PushPlus 单条上限 2 万字，明细只列失败账号并截断
+
+
+def _push_details(results):
+    """推送里只列失败账号，最多 PUSH_MAX_DETAILS 条；全部成功时返回空列表。"""
+    failed = [r for r in results if not r["ok"]]
+    return failed[:PUSH_MAX_DETAILS], max(0, len(failed) - PUSH_MAX_DETAILS)
+
+
 def build_push_html(results, ok_count, fail_count):
     """PushPlus 卡片版内容。全部用行内样式，微信/QQ 内置浏览器都能正常渲染。"""
     t = time.strftime("%Y-%m-%d %H:%M:%S")
     reward = "500 积分" if CHECKIN_REWARD == "point" else "1 张抽奖券"
     headline = "全部签到成功" if fail_count == 0 else f"有 {fail_count} 个账号失败"
+    shown, omitted = _push_details(results)
 
     parts = [
         '<div style="max-width:520px;width:100%;box-sizing:border-box;margin:0 auto;'
@@ -538,20 +569,29 @@ def build_push_html(results, ok_count, fail_count):
         '</div>',
 
         # 分隔标签
-        '<div style="font-size:12px;color:#98a2b3;margin:15px 0 0 2px;">签到明细</div>',
+        '<div style="font-size:12px;color:#98a2b3;margin:15px 0 0 2px;">'
+        + ("失败明细" if shown else "签到明细") + '</div>',
     ]
 
-    for r in results:
-        ok = r["ok"]
-        color = "#12b76a" if ok else "#f04438"
-        mark = "#e7f8ef" if ok else "#fff5f5"
+    for r in shown:
         parts.append(
-            '<div style="background:' + mark + ';border-left:3px solid ' + color + ';'
+            '<div style="background:#fff5f5;border-left:3px solid #f04438;'
             'border-radius:10px;padding:11px 13px;margin-top:8px;">'
             '<div style="font-size:14px;font-weight:600;color:#1f2937;">'
-            + ("✅ " if ok else "❌ ") + _esc(str(r["user"])) + '</div>'
+            + "❌ " + _esc(str(r["user"])) + '</div>'
             '<div style="font-size:12px;color:#667085;line-height:1.7;margin-top:3px;">'
             + _esc(str(r["msg"])) + '</div></div>'
+        )
+    if not shown:
+        parts.append(
+            '<div style="background:#e7f8ef;border-left:3px solid #12b76a;'
+            'border-radius:10px;padding:11px 13px;margin-top:8px;font-size:13px;'
+            'color:#1f2937;">全部账号签到成功</div>'
+        )
+    if omitted:
+        parts.append(
+            '<div style="font-size:12px;color:#98a2b3;margin-top:10px;text-align:center;">'
+            f'另有 {omitted} 个失败账号未列出，详见 Actions 日志</div>'
         )
 
     parts.append(
@@ -570,8 +610,13 @@ def maybe_notify(results, ok_count, fail_count):
     title = f"雨云签到：成功 {ok_count} / 失败 {fail_count}"
     lines = [f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}",
              f"奖励：{'积分(500)' if CHECKIN_REWARD == 'point' else '抽奖券'}"]
-    for r in results:
-        lines.append(f"{'✅' if r['ok'] else '❌'} {r['user']}：{r['msg']}")
+    shown, omitted = _push_details(results)
+    for r in shown:
+        lines.append(f"❌ {r['user']}：{r['msg']}")
+    if not shown:
+        lines.append("全部账号签到成功")
+    if omitted:
+        lines.append(f"另有 {omitted} 个失败账号未列出，详见 Actions 日志")
     html = build_push_html(results, ok_count, fail_count)
     try:
         push_send(title, "\n".join(lines), html)
@@ -626,8 +671,9 @@ if __name__ == "__main__":
 # 3) Actions 页签点 “Rainyun Checkin” → Run workflow 手动跑一次验证
 #
 # 4) 说明：
-#   · 定时用 UTC，北京时间 08:44 / 21:44 = UTC 00:44 / 13:44，见 yml 里的 cron
-#   · 脚本在 CI 里跑时 HEADLESS 必须为 1（yml 已设置）
+#   · 定时用 UTC，实际 cron 见 yml 文件里的注释
+#   · Cap 验证码检测无头环境，CI 里必须用 Xvfb 有头模式（yml 已用 xvfb-run 启动）
+#   · 不要注入 stealth / 指纹脚本、不要改 UA：干净浏览器通过率最高
 #   · 全部逻辑在真实浏览器页面里完成，无需任何打码 / OCR / AI 接口
-#   · 每个账号约 10 秒，20 个账号约 4~5 分钟，远低于 Actions 单 Job 6 小时上限
+#   · 每个账号约 15~25 秒（含验证等待），76 个账号约 20~35 分钟，低于 6 小时上限
 # ============================================================================
