@@ -436,9 +436,13 @@ class RainyunBrowser:
         data = self.get_user()
         if not data:
             return False, "登录失败（账号密码错误或触发风控）"
-        if str(data.get("Name", "")).lower() != str(user).lower():
-            return False, f"登录到了其它账号：{data.get('Name')}"
-        return True, f"登录成功（积分 {data.get('Points')}）"
+
+        # 雨云的 Name 是站内用户名/昵称，不等于登录用的邮箱或手机号。
+        # 每个账号处理前都会 clear_cookies，因此能读到用户数据即说明本次凭据通过。
+        actual = str(data.get("Name", "") or "")
+        if actual and actual.lower() != str(user).lower():
+            log(f"登录显示名 {actual}（与输入 {user} 不同，属正常：站内昵称≠登录账号）", "INFO")
+        return True, f"登录成功（账号 {actual}，积分 {data.get('Points')}）"
 
     def task_status(self):
         """返回 (是否已签到, 任务信息)"""
